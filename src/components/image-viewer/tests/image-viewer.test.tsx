@@ -100,6 +100,93 @@ async function getImages() {
   return images[0]
 }
 
+describe('ImageViewer', () => {
+  test('a11y', async () => {
+    await testA11y(<ImageViewer image={demoImages[0]} visible={true} />)
+  })
+
+  test('maxZoom support auto', async () => {
+    jest.useFakeTimers()
+
+    render(<ImageViewer image={demoImages[0]} visible maxZoom='auto' />)
+
+    // Pinch to zoom bigger
+    act(() => {
+      triggerPinch([9999999, 9999999])
+    })
+
+    expect(G.nextZoom).toEqual(10)
+
+    jest.clearAllTimers()
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+  })
+
+  test('`ImageViewer.show/ImageViewer.clear` should be work', async () => {
+    render(
+      <button
+        onClick={() => {
+          ImageViewer.show({ image: demoImages[0] })
+        }}
+      >
+        show
+      </button>
+    )
+    fireEvent.click(screen.getByText('show'))
+
+    const img = await getImages()
+    expect(img).toBeVisible()
+
+    act(() => {
+      ImageViewer.clear()
+    })
+    await waitFor(() => expect(img).not.toBeVisible())
+  })
+
+  test('rendering with imageRender and ref', () => {
+    let capturedRef: any = null
+    function App() {
+      return (
+        <ImageViewer
+          image={demoImages[0]}
+          visible
+          imageRender={(image, { ref, index }) => {
+            capturedRef = ref
+            return (
+              <div className={`customize-preview-node-${index}`} ref={ref} />
+            )
+          }}
+        />
+      )
+    }
+    render(<App />)
+    expect(document.querySelector('.customize-preview-node-0')).toBeTruthy()
+    expect(capturedRef).toBeTruthy()
+    expect(typeof capturedRef).toBe('object')
+    expect(capturedRef.current).toBeDefined()
+  })
+
+  test('mask onClick should be work', () => {
+    const onMaskClick = jest.fn()
+    function App() {
+      return (
+        <ImageViewer
+          image={demoImages[0]}
+          visible
+          mask={{
+            onClick: onMaskClick,
+          }}
+        />
+      )
+    }
+    render(<App />)
+    const mask = document.querySelector('.adm-mask')
+    expect(mask).toBeTruthy()
+    fireEvent.click(mask!)
+    expect(onMaskClick).toBeCalledTimes(1)
+  })
+})
+
 describe('ImageViewer.Multi', () => {
   test('calling ref.current.swipeTo before initialization', async () => {
     function App() {
@@ -176,7 +263,7 @@ describe('ImageViewer.Multi', () => {
     })
     const onIndexChange = jest.fn()
 
-    const { getByText } = render(
+    render(
       <ImageViewer.Multi
         visible
         defaultIndex={3}
@@ -195,9 +282,18 @@ describe('ImageViewer.Multi', () => {
     // need to wait image render.
     await act(() => new Promise(resolve => setTimeout(resolve, 2500)))
 
+    // 等待动画完成并确保指示器已更新
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 100))
+    })
+
     const slides = document.querySelectorAll(`.${classPrefix}-control`)[3]
 
-    expect(getByText('4 / 4')).toBeInTheDocument()
+    // 使用查询所有包含数字和斜杠的元素来查找指示器
+    const indicatorElements = screen.getAllByText(/\d+\s*\/\s*\d+/)
+    expect(
+      indicatorElements.some(el => el.textContent?.includes('4 / 4'))
+    ).toBe(true)
 
     mockDrag(slides as HTMLElement, [
       {
@@ -210,7 +306,16 @@ describe('ImageViewer.Multi', () => {
         clientX: 300,
       },
     ])
-    expect(getByText('3 / 4')).toBeInTheDocument()
+
+    // 等待拖拽完成并确保指示器已更新
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByText(/\d+\s*\/\s*\d+/)
+          .some(el => el.textContent?.includes('3 / 4'))
+      ).toBe(true)
+    )
+
     await waitFor(() => expect(onIndexChange).toBeCalledTimes(1))
     await waitFor(() => expect(onIndexChange).toBeCalledWith(2))
 
@@ -226,7 +331,15 @@ describe('ImageViewer.Multi', () => {
       },
     ])
 
-    expect(screen.getByText('4 / 4')).toBeInTheDocument()
+    // 等待拖拽完成并确保指示器已更新
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByText(/\d+\s*\/\s*\d+/)
+          .some(el => el.textContent?.includes('4 / 4'))
+      ).toBe(true)
+    )
+
     await waitFor(() => expect(onIndexChange).toBeCalledTimes(2))
     await waitFor(() => expect(onIndexChange).toBeCalledWith(3))
   })
@@ -245,48 +358,50 @@ describe('ImageViewer.Multi', () => {
     render(<App />)
     expect(document.querySelector('.customize-preview-node-0')).toBeTruthy()
   })
-})
 
-describe('ImageViewer', () => {
-  test('a11y', async () => {
-    await testA11y(<ImageViewer image={demoImages[0]} visible={true} />)
+  test('rendering with imageRender and ref', () => {
+    let capturedRef: any = null
+    function App() {
+      return (
+        <ImageViewer.Multi
+          images={demoViewImages}
+          visible
+          imageRender={(image, info) => {
+            capturedRef = info.ref
+            return (
+              <div
+                className={`customize-preview-node-${info.index}`}
+                ref={info.ref}
+              />
+            )
+          }}
+        />
+      )
+    }
+    render(<App />)
+    expect(document.querySelector('.customize-preview-node-0')).toBeTruthy()
+    expect(capturedRef).toBeTruthy()
+    expect(typeof capturedRef).toBe('object')
+    expect(capturedRef.current).toBeDefined()
   })
 
-  test('maxZoom support auto', async () => {
-    jest.useFakeTimers()
-
-    render(<ImageViewer image={demoImages[0]} visible maxZoom='auto' />)
-
-    // Pinch to zoom bigger
-    act(() => {
-      triggerPinch([9999999, 9999999])
-    })
-
-    expect(G.nextZoom).toEqual(10)
-
-    jest.clearAllTimers()
-    jest.useRealTimers()
-    jest.restoreAllMocks()
-  })
-
-  test('`ImageViewer.show/ImageViewer.clear` should be work', async () => {
-    render(
-      <button
-        onClick={() => {
-          ImageViewer.show({ image: demoImages[0] })
-        }}
-      >
-        show
-      </button>
-    )
-    fireEvent.click(screen.getByText('show'))
-
-    const img = await getImages()
-    expect(img).toBeVisible()
-
-    act(() => {
-      ImageViewer.clear()
-    })
-    await waitFor(() => expect(img).not.toBeVisible())
+  test('mask onClick should be work', () => {
+    const onMaskClick = jest.fn()
+    function App() {
+      return (
+        <ImageViewer.Multi
+          images={demoImages}
+          visible
+          mask={{
+            onClick: onMaskClick,
+          }}
+        />
+      )
+    }
+    render(<App />)
+    const mask = document.querySelector('.adm-mask')
+    expect(mask).toBeTruthy()
+    fireEvent.click(mask!)
+    expect(onMaskClick).toBeCalledTimes(1)
   })
 })

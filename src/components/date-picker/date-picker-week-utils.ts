@@ -34,8 +34,10 @@ export function generateDatePickerColumns(
 ) {
   const ret: PickerColumn[] = []
 
-  const minYear = min.getFullYear()
-  const maxYear = max.getFullYear()
+  const minDay = dayjs(min)
+  const maxDay = dayjs(max)
+  const minYear = minDay.isoWeekYear()
+  const maxYear = maxDay.isoWeekYear()
 
   const rank = precisionRankRecord[precision]
 
@@ -43,8 +45,6 @@ export function generateDatePickerColumns(
   const isInMinYear = selectedYear === minYear
   const isInMaxYear = selectedYear === maxYear
 
-  const minDay = dayjs(min)
-  const maxDay = dayjs(max)
   const minWeek = minDay.isoWeek()
   const maxWeek = maxDay.isoWeek()
   const minWeekday = minDay.isoWeekday()
@@ -135,7 +135,8 @@ export function convertStringArrayToDate<
   const yearString = value[0] ?? '1900'
   const weekString = value[1] ?? '1'
   const weekdayString = value[2] ?? '1'
-  const day = dayjs(`${parseInt(yearString as string)}-01-01`)
+  // See https://github.com/ant-design/ant-design-mobile/issues/6905
+  const day = dayjs(`${parseInt(yearString as string)}-01-04`)
     .isoWeek(parseInt(weekString as string))
     .isoWeekday(parseInt(weekdayString as string))
     .hour(0)

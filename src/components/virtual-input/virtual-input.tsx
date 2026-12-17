@@ -15,8 +15,14 @@ import { mergeProp, mergeProps } from '../../utils/with-default-props'
 import { useConfig } from '../config-provider'
 import type { InputProps } from '../input'
 import { NumberKeyboardProps } from '../number-keyboard'
+import useClickOutside from './use-click-outside'
 
 const classPrefix = 'adm-virtual-input'
+
+export type Cursor = {
+  movable?: boolean
+  onMove?: (position: number) => void
+}
 
 export type VirtualInputProps = {
   onFocus?: () => void
@@ -25,6 +31,7 @@ export type VirtualInputProps = {
   keyboard?: ReactElement<NumberKeyboardProps>
   clearable?: boolean
   onClear?: () => void
+  cursor?: Cursor
 } & Pick<
   InputProps,
   'value' | 'onChange' | 'placeholder' | 'disabled' | 'clearIcon'
@@ -41,6 +48,7 @@ export type VirtualInputProps = {
 
 const defaultProps = {
   defaultValue: '',
+  cursor: { movable: false },
 }
 
 export type VirtualInputRef = {
@@ -57,6 +65,19 @@ export const VirtualInput = forwardRef<VirtualInputRef, VirtualInputProps>(
     const contentRef = useRef<HTMLDivElement>(null)
     const [hasFocus, setHasFocus] = useState(false)
     const [caretPosition, setCaretPosition] = useState(value.length) // 光标位置，从 0 开始，如值是 2 则表示光标在顺序下标为 2 的数字之前
+    const keyboardDataRef = useRef<{
+      newValue?: string
+      mode?: 'input' | 'delete'
+    }>({}) // 临时记录虚拟键盘输入，在下次更新时用于判断光标位置如何调整
+    const touchDataRef = useRef<{
+      startX: number
+      startCaretPosition: number
+    } | null>() // 记录上一次 touch 时的坐标位置
+    const charRef = useRef<HTMLElement>(null) // 第一个字符的 DOM
+    const charWidthRef = useRef<number>(0) // 单个字符宽度
+    const caretRef = useRef<HTMLDivElement>(null) // 光标的 DOM
+    const [isCaretDragging, setIsCaretDragging] = useState<boolean>(false)
+    const touchMoveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>()
 
     const clearIcon = mergeProp(
       <CloseCircleFill />,
@@ -65,15 +86,33 @@ export const VirtualInput = forwardRef<VirtualInputRef, VirtualInputProps>(
     )
 
     function scrollToEnd() {
-      const root = rootRef.current
-      if (!root) return
-      if (document.activeElement !== root) {
+      const content = contentRef.current
+      if (!content) {
         return
       }
-      const content = contentRef.current
-      if (!content) return
+
       content.scrollLeft = content.clientWidth
     }
+
+    useEffect(() => {
+      // 记录单个字符的宽度，用于光标移动时的计算
+      if (charRef.current) {
+        charWidthRef.current = charRef.current.getBoundingClientRect().width
+      }
+    }, [value])
+
+    useEffect(() => {
+      // 经过外部受控逻辑后，再调整光标位置，如果受控逻辑改动了值则光标放到最后
+      if (value === keyboardDataRef.current.newValue) {
+        if (keyboardDataRef.current.mode === 'input') {
+          setCaretPosition(c => c + 1)
+        } else if (keyboardDataRef.current.mode === 'delete') {
+          setCaretPosition(c => c - 1)
+        }
+      } else {
+        setCaretPosition(value.length)
+      }
+    }, [value])
 
     useIsomorphicLayoutEffect(() => {
       scrollToEnd()
@@ -86,22 +125,33 @@ export const VirtualInput = forwardRef<VirtualInputRef, VirtualInputProps>(
 
     useImperativeHandle(ref, () => ({
       focus: () => {
-        rootRef.current?.focus()
+        contentRef.current?.focus()
       },
       blur: () => {
-        rootRef.current?.blur()
+        contentRef.current?.blur()
+        setBlur()
       },
     }))
 
-    function onFocus() {
+    function setFocus() {
+      if (hasFocus) return
       setHasFocus(true)
       mergedProps.onFocus?.()
     }
 
-    function onBlur() {
+    function setBlur() {
+      if (!hasFocus) return
       setHasFocus(false)
       mergedProps.onBlur?.()
     }
+
+    useClickOutside(
+      () => {
+        setBlur()
+      },
+      rootRef,
+      !!mergedProps.keyboard
+    )
 
     const keyboard = mergedProps.keyboard
     const keyboardElement =
@@ -112,8 +162,9 @@ export const VirtualInput = forwardRef<VirtualInputRef, VirtualInputProps>(
             value.substring(0, caretPosition) +
             v +
             value.substring(caretPosition)
+          // 临时记录，用于后续光标位置
+          keyboardDataRef.current = { newValue, mode: 'input' }
           setValue(newValue)
-          setCaretPosition((c: number) => c + 1)
           keyboard.props.onInput?.(v)
         },
         onDelete: () => {
@@ -121,43 +172,110 @@ export const VirtualInput = forwardRef<VirtualInputRef, VirtualInputProps>(
           const newValue =
             value.substring(0, caretPosition - 1) +
             value.substring(caretPosition)
+          // 临时记录，用于后续光标位置
+          keyboardDataRef.current = { newValue, mode: 'delete' }
           setValue(newValue)
-          setCaretPosition(caretPosition - 1)
           keyboard.props.onDelete?.()
         },
         visible: hasFocus,
         onClose: () => {
           const activeElement = document.activeElement as HTMLElement
 
-          // Long press makes `activeElement` to be the child of rootRef
-          // We will trigger blur on the child element instead
-          if (activeElement && rootRef.current?.contains(activeElement)) {
-            activeElement.blur()
-          } else {
-            rootRef.current?.blur()
+          if (activeElement === contentRef.current) {
+            // 点击 NumberKeyboard 的确认和关闭时不会触发输入框的 blur 事件，手动调用让其失焦，否则之后无法 focus
+            contentRef.current?.blur()
           }
 
+          setBlur()
           keyboard.props.onClose?.()
         },
         getContainer: null,
       } as NumberKeyboardProps)
 
     // 点击输入框时，将光标置于最后
-    const setCaretPositionToEnd = () => {
-      setCaretPosition(value.length)
+    const setCaretPositionToEnd = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (mergedProps.disabled) {
+        return
+      }
+      if (caretPosition !== value.length) {
+        setCaretPosition(value.length)
+        mergedProps.cursor?.onMove?.(value.length)
+      }
+      mergedProps.onClick?.(e)
+      setFocus()
     }
 
     // 点击单个字符时，根据点击位置置于字符前或后
     const changeCaretPosition = (index: number) => (e: React.MouseEvent) => {
-      e.stopPropagation()
+      if (mergedProps.disabled || !mergedProps.cursor?.movable) return
 
+      e.stopPropagation()
       const rect = (e.target as HTMLElement).getBoundingClientRect()
       const midX = rect.left + rect.width / 2
       const clickX = e.clientX
       // 点击区域是否偏右
       const isRight = clickX > midX
 
-      setCaretPosition(isRight ? index + 1 : index)
+      const newCaretPosition = isRight ? index + 1 : index
+      setCaretPosition(newCaretPosition)
+      mergedProps.cursor?.onMove?.(newCaretPosition)
+    }
+
+    // 在光标附近 touchmove 时也可以调整光标位置
+    const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+      if (mergedProps.disabled || !mergedProps.cursor?.movable) return
+      if (!caretRef.current) return
+
+      const touch = e.touches[0]
+      const caretRect = caretRef.current.getBoundingClientRect()
+      const distance = Math.abs(
+        touch.clientX - (caretRect.left + caretRect.width / 2)
+      )
+      if (distance < 20) {
+        // 20px 阈值可调整
+        touchDataRef.current = {
+          startX: touch.clientX,
+          startCaretPosition: caretPosition,
+        }
+      } else {
+        touchDataRef.current = null
+      }
+    }
+
+    const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+      if (!touchDataRef.current || !mergedProps.cursor?.movable) return
+
+      setIsCaretDragging(true)
+
+      const touch = e.touches[0]
+      const deltaX = touch.clientX - touchDataRef.current.startX
+
+      const charWidth = charWidthRef.current
+      const moveChars = Math.round(deltaX / charWidth)
+      let newCaretPosition = touchDataRef.current.startCaretPosition + moveChars
+      // 边界处理
+      newCaretPosition = Math.max(0, Math.min(newCaretPosition, value.length))
+      setCaretPosition(newCaretPosition)
+      mergedProps.cursor?.onMove?.(newCaretPosition)
+
+      // 防止 touchend 不触发
+      if (touchMoveTimeoutRef.current) {
+        clearTimeout(touchMoveTimeoutRef.current)
+      }
+      touchMoveTimeoutRef.current = setTimeout(() => {
+        setIsCaretDragging(false)
+        touchMoveTimeoutRef.current = null
+      }, 500)
+    }
+
+    const handleTouchEnd = () => {
+      touchDataRef.current = null
+      setIsCaretDragging(false)
+
+      if (touchMoveTimeoutRef.current) {
+        clearTimeout(touchMoveTimeoutRef.current)
+        touchMoveTimeoutRef.current = null
+      }
     }
 
     const chars = (value + '').split('')
@@ -168,27 +286,40 @@ export const VirtualInput = forwardRef<VirtualInputRef, VirtualInputProps>(
         ref={rootRef}
         className={classNames(classPrefix, {
           [`${classPrefix}-disabled`]: mergedProps.disabled,
+          [`${classPrefix}-caret-dragging`]: isCaretDragging,
+          [`${classPrefix}-focused`]: hasFocus,
         })}
-        tabIndex={mergedProps.disabled ? undefined : 0}
-        role='textbox'
-        onFocus={onFocus}
-        onBlur={onBlur}
-        onClick={mergedProps.onClick}
       >
         <div
           className={`${classPrefix}-content`}
           ref={contentRef}
           aria-disabled={mergedProps.disabled}
-          aria-label={mergedProps.placeholder}
+          aria-label={value ? undefined : mergedProps.placeholder}
+          role='textbox'
+          tabIndex={mergedProps.disabled ? undefined : 0}
+          // note: 这里增加 onFocus 有两个目的：
+          // 1. 在安卓 talkback 模式下，role=textbox 的元素双击后只会触发 focus 而非 click
+          // 2. 处理 content 框点击、单个字符点击时，不用再额外处理 focus 逻辑，因为 focus 事件会先触发
+          onFocus={setFocus}
           onClick={setCaretPositionToEnd}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
         >
+          <span className={`${classPrefix}-trap`} />
           {chars.slice(0, caretPosition).map((i: string, index: number) => (
-            <span key={index} onClick={changeCaretPosition(index)}>
+            <span
+              ref={index === 0 ? charRef : undefined}
+              key={index}
+              onClick={changeCaretPosition(index)}
+            >
               {i}
             </span>
           ))}
           <div className={`${classPrefix}-caret-container`}>
-            {hasFocus && <div className={`${classPrefix}-caret`} />}
+            {hasFocus && (
+              <div ref={caretRef} className={`${classPrefix}-caret`} />
+            )}
           </div>
           {chars.slice(caretPosition).map((i: string, index: number) => (
             <span
@@ -205,7 +336,6 @@ export const VirtualInput = forwardRef<VirtualInputRef, VirtualInputProps>(
             onClick={e => {
               e.stopPropagation()
               setValue('')
-              setCaretPosition(0)
               mergedProps.onClear?.()
             }}
             role='button'

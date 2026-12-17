@@ -11,8 +11,7 @@ function getCells() {
 }
 
 function mockClick(el: HTMLElement) {
-  fireEvent.touchStart(el, { touches: [{}] })
-  fireEvent.touchEnd(el, { touches: [{}] })
+  fireEvent.click(el)
 }
 
 describe('PasscodeInput', () => {
@@ -129,5 +128,11 @@ describe('PasscodeInput', () => {
     const { container: container2 } = render(<PasscodeInput inputMode='text' />)
     const input2 = container2.querySelector('input')
     expect(input2).toHaveAttribute('inputMode', 'text')
+  })
+
+  test('RTL direction should be supported', () => {
+    render(<PasscodeInput direction='rtl' />)
+    const input = screen.getByRole('button', { name: '密码输入框' })
+    expect(input).toHaveClass(`${classPrefix}-rtl`)
   })
 })
